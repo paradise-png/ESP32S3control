@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智慧农场远程监控系统</title>
+    <script src="https://cdn.jsdelivr.net/npm/mqtt/dist/mqtt.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh; padding: 20px;
+        }
+        .container {
+            max-width: 800px; margin: 0 auto;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 20px; padding: 30px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+        }
+        .header { text-align: center; margin-bottom: 30px; }
+        .header h1 { 
+            color: #333; font-size: 2.5em; margin-bottom: 10px;
+            background: linear-gradient(45deg, #667eea, #764ba2);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+        }
+        .status-card {
+            background: white; border-radius: 15px; padding: 25px;
+            margin: 20px 0; box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+        }
+        .connection-status {
+            padding: 15px; border-radius: 10px; margin: 15px 0;
+            text-align: center; font-weight: bold;
+        }
+        .connected { background: #d4edda; color: #155724; }
+        .disconnected { background: #f8d7da; color: #721c24; }
+        .data-panel {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px; margin: 20px 0;
+        }
+        .data-item {
+            background: #f8f9fa; padding: 20px; border-radius: 10px;
+            text-align: center; border: 1px solid #e9ecef;
+        }
+        .data-value {
+            font-size: 2em; font-weight: bold; color: #667eea;
+            margin: 10px 0;
+        }
+        .data-label {
+            font-size: 0.9em; color: #666; text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        button {
+            padding: 15px 30px; border: none; border-radius: 10px;
+            font-size: 1.1em; font-weight: 600; cursor: pointer;
+            transition: all 0.3s ease; margin: 5px;
+        }
+        .btn-connect { background: #28a745; color: white; }
+        .btn-control { background: #007bff; color: white; }
+        button:hover { transform: scale(1.05); }
+        .control-group { text-align: center; margin: 20px 0; }
+        .device-config {
+            background: #e7f3ff; padding: 15px; border-radius: 10px;
+            margin: 15px 0; border: 1px solid #b3d9ff;
+        }
+        .config-input {
+            width: 100%; padding: 10px; margin: 5px 0;
+            border: 1px solid #ccc; border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🌱 智慧农场远程监控</h1>
+            <p>真正的远程控制 - 任何网络都可访问</p>
+        </div>
+
+        <div class="status-card">
+            <h3>⚙️ 设备配置</h3>
+            <div class="device-config">
+                <label><strong>设备ID:</strong></label>
+                <input type="text" id="deviceIdInput" class="config-input" 
+                       placeholder="输入ESP32设备ID" value="ESP32S3_Farm_81db5110">
+                <label><strong>MQTT服务器:</strong></label>
+                <input type="text" id="mqttServerInput" class="config-input" 
+                       value="broker.hivemq.com">
+                <button class="btn-connect" onclick="saveConfig()">保存配置</button>
+            </div>
+        </div>
+
+        <div class="status-card">
+            <h3>📡 连接状态</h3>
+            <div id="connectionStatus" class="connection-status disconnected">
+                未连接MQTT服务器
+            </div>
+            <div class="control-group">
+                <button class="btn-connect" onclick="connectMQTT()">连接远程设备</button>
+            </div>
+        </div>
+
+        <div class="status-card">
+            <h3>📊 远程传感器数据</h3>
+            <div class="data-panel">
+                <div class="data-item">
+                    <div class="data-label">光线强度</div>
+                    <div class="data-value" id="lightValue">0%</div>
+                </div>
+                <div class="data-item">
+                    <div class="data-label">原始数值</div>
+                    <div class="data-value" id="rawValue">0</div>
+                </div>
+                <div class="data-item">
+                    <div class="data-label">LED状态</div>
+                    <div class="data-value" id="ledStatus">关闭</div>
+                </div>
+                <div class="data-item">
+                    <div class="data-label">最后更新</div>
+                    <div class="data-value" id="updateTime">--:--:--</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="status-card">
+            <h3>💡 远程设备控制</h3>
+            <div class="control-group">
+                <button class="btn-control" onclick="controlLED(true)">打开LED</button>
+                <button class="btn-control" onclick="controlLED(false)">关闭LED</button>
+            </div>
+        </div>
+
+        <div class="status-card">
+            <h3>📈 远程数据日志</h3>
+            <div id="messageLog" style="
+                height: 200px; overflow-y: auto; background: #f8f9fa;
+                padding: 15px; border-radius: 8px; font-family: monospace;
+                font-size: 0.9em; border: 1px solid #e9ecef;
+            "></div>
+        </div>
+    </div>
+
+    <script>
+        // 配置存储
+        let config = {
+            deviceId: localStorage.getItem('deviceId') || 'ESP32S3_Farm_81db5110',
+            mqttServer: localStorage.getItem('mqttServer') || 'broker.hivemq.com'
+        };
+
+        let mqttClient = null;
+        let isConnected = false;
+
+        // 初始化配置
+        function initConfig() {
+            document.getElementById('deviceIdInput').value = config.deviceId;
+            document.getElementById('mqttServerInput').value = config.mqttServer;
+        }
+
+        // 保存配置
+        function saveConfig() {
+            config.deviceId = document.getElementById('deviceIdInput').value;
+            config.mqttServer = document.getElementById('mqttServerInput').value;
+            
+            localStorage.setItem('deviceId', config.deviceId);
+            localStorage.setItem('mqttServer', config.mqttServer);
+            
+            addLog('✅ 配置已保存');
+            
+            // 如果已连接，重新连接
+            if (isConnected) {
+                disconnectMQTT();
+                setTimeout(connectMQTT, 1000);
+            }
+        }
+
+        // 添加日志
+        function addLog(message) {
+            const logDiv = document.getElementById('messageLog');
+            const timestamp = new Date().toLocaleTimeString();
+            const logEntry = document.createElement('div');
+            logEntry.innerHTML = `<strong>[${timestamp}]</strong> ${message}`;
+            logDiv.appendChild(logEntry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        // 连接MQTT
+        function connectMQTT() {
+            if (mqttClient && mqttClient.connected) {
+                addLog('⚠️ 已经连接到MQTT服务器');
+                return;
+            }
+
+            const statusDiv = document.getElementById('connectionStatus');
+            statusDiv.className = 'connection-status disconnected';
+            statusDiv.textContent = '正在连接远程服务器...';
+
+            // 使用WebSocket连接
+            const url = `wss://${config.mqttServer}:8884/mqtt`;
+            
+            mqttClient = mqtt.connect(url, {
+                clientId: 'remote_web_' + Math.random().toString(16).substr(2, 8)
+            });
+
+            mqttClient.on('connect', function() {
+                statusDiv.className = 'connection-status connected';
+                statusDiv.textContent = '✅ 已连接到远程设备';
+                isConnected = true;
+                
+                // 订阅设备数据
+                mqttClient.subscribe(`farm/sensor/data`);
+                mqttClient.subscribe(`farm/device/status`);
+                
+                addLog('🔗 远程连接建立成功');
+                addLog(`📡 监听设备: ${config.deviceId}`);
+            });
+
+            mqttClient.on('message', function(topic, message) {
+                try {
+                    const data = JSON.parse(message.toString());
+                    addLog(`📨 收到数据: 光线${data.light}%`);
+                    
+                    // 更新界面
+                    document.getElementById('lightValue').textContent = data.light.toFixed(1) + '%';
+                    document.getElementById('rawValue').textContent = data.raw;
+                    document.getElementById('updateTime').textContent = new Date().toLocaleTimeString();
+                    
+                    if (data.led !== undefined) {
+                        document.getElementById('ledStatus').textContent = data.led ? '打开' : '关闭';
+                        document.getElementById('ledStatus').style.color = data.led ? '#28a745' : '#dc3545';
+                    }
+                } catch (e) {
+                    console.error('消息解析错误:', e);
+                }
+            });
+
+            mqttClient.on('error', function(err) {
+                statusDiv.className = 'connection-status disconnected';
+                statusDiv.textContent = '❌ 连接失败';
+                addLog('❌ MQTT连接错误: ' + err.message);
+                isConnected = false;
+            });
+
+            mqttClient.on('close', function() {
+                statusDiv.className = 'connection-status disconnected';
+                statusDiv.textContent = '❌ 连接断开';
+                addLog('🔌 远程连接已断开');
+                isConnected = false;
+            });
+        }
+
+        // 断开连接
+        function disconnectMQTT() {
+            if (mqttClient) {
+                mqttClient.end();
+                mqttClient = null;
+            }
+            isConnected = false;
+            document.getElementById('connectionStatus').className = 'connection-status disconnected';
+            document.getElementById('connectionStatus').textContent = '未连接MQTT服务器';
+            addLog('🔌 手动断开连接');
+        }
+
+        // 控制LED
+        function controlLED(state) {
+            if (!isConnected) {
+                addLog('❌ 请先连接远程服务器');
+                return;
+            }
+
+            const command = {
+                deviceId: config.deviceId,
+                led: state
+            };
+            
+            mqttClient.publish('farm/control/command', JSON.stringify(command));
+            addLog(`💡 发送远程控制: ${state ? '打开LED' : '关闭LED'}`);
+        }
+
+        // 页面加载初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            initConfig();
+            addLog('🌐 远程监控系统就绪');
+            addLog('💡 请配置设备ID并连接');
+        });
+    </script>
+</body>
+</html>
